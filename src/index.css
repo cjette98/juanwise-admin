@@ -1972,3 +1972,77 @@ textarea {
 .check__label {
   font-weight: 800;
 }
+
+/* ------------------------------------------------- bilingual quiz editor */
+
+/* English beside Tagalog: a free-text field written once per language. */
+.lang-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.lang-pair__col {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+}
+
+/* The "English" / "Tagalog" column label. */
+.lang-row__heading {
+  font-size: var(--type-caption);
+  font-weight: 700;
+  color: var(--muted);
+}
+
+/*
+ * One answer in both languages: [marker] English | Tagalog [remove], with the
+ * "same answer" box on the line below, under the inputs. Fixed outer columns
+ * so the header row's labels line up with every row's inputs.
+ */
+.lang-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 40px;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 4px;
+}
+
+.lang-row--marker {
+  grid-template-columns: 26px minmax(0, 1fr) minmax(0, 1fr) 40px;
+}
+
+.lang-row > .btn {
+  justify-self: center;
+}
+
+/* Ticked "same answer": one input across both language columns. */
+.lang-row__shared {
+  grid-column: span 2;
+}
+
+.lang-row__same {
+  grid-column: 1 / span 2;
+}
+
+.lang-row--marker .lang-row__same {
+  grid-column: 2 / span 2;
+}
+
+.lang-row.choice--correct .input {
+  border-color: var(--green);
+}
+
+/* A quieter `.check` for the box repeated under every answer row. */
+.check--compact {
+  font-size: var(--type-caption);
+  color: var(--muted);
+  align-items: center;
+}
+
+.check--compact input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex-basis: 15px;
+}
