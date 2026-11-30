@@ -6,6 +6,7 @@ import type { ApiPack, ApiQuestion } from '@/shared/api';
 
 const upsertQuestion = vi.fn().mockResolvedValue(undefined);
 const revertQuestion = vi.fn().mockResolvedValue(undefined);
+const deleteQuestion = vi.fn().mockResolvedValue(undefined);
 const questions = vi.fn();
 const getPack = vi.fn();
 
@@ -15,11 +16,14 @@ vi.mock('@/shared/api', async (importOriginal) => ({
     questions: (...args: unknown[]) => questions(...args),
     upsertQuestion: (...args: unknown[]) => upsertQuestion(...args),
     revertQuestion: (...args: unknown[]) => revertQuestion(...args),
+    deleteQuestion: (...args: unknown[]) => deleteQuestion(...args),
   },
   packsApi: {
     get: (...args: unknown[]) => getPack(...args),
   },
-  errorMessage: (_err: unknown, fallback = 'error') => fallback,
+  // The server's message when there is one, as the real helper does for ApiError.
+  errorMessage: (err: unknown, fallback = 'error') =>
+    err instanceof Error && err.message ? err.message : fallback,
 }));
 
 const { default: QuizScreen } = await import('./quiz-screen');
@@ -400,5 +404,136 @@ describe('mini-lesson field', () => {
     );
     await user.click(typeRadio(/Identification/));
     expect(screen.getByLabelText('Mini-lesson (Tagalog)')).toHaveValue(lesson);
+  });
+});
+
+/** A level of `size` questions: the 6 defaults (authored) then custom ones 7..size. */
+const levelOf = (size: number): ApiQuestion[] =>
+  Array.from({ length: size }, (_, i) =>
+    question({ id: `history_1_${i + 1}`, activityNum: i + 1, question: `Tanong ${i + 1}` }),
+  );
+
+const renderLevel = async (size: number) => {
+  questions.mockResolvedValue(levelOf(size));
+  getPack.mockResolvedValue(pack());
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter initialEntries={['/packs/pk_test/quiz']}>
+      <Routes>
+        <Route path="/packs/:packId/quiz" element={<QuizScreen />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  await screen.findByRole('radio', { name: /Multiple choice/ });
+  return { user };
+};
+
+const tile = (n: number) => screen.getByRole('button', { name: new RegExp(`^Activity ${n}\\b`) });
+const tiles = () => screen.getAllByRole('button', { name: /^Activity \d+/ });
+
+describe('custom quiz questions', () => {
+  it('shows one tile per question in the level, marking the added ones', async () => {
+    await renderLevel(8);
+    expect(tiles()).toHaveLength(8);
+    expect(screen.getAllByText('Added')).toHaveLength(2);
+    expect(within(tile(7)).getByText('Added')).toBeInTheDocument();
+    expect(within(tile(6)).queryByText('Added')).not.toBeInTheDocument();
+  });
+
+  it('offers Add question below 10 and hides it at 10', async () => {
+    await renderLevel(6);
+    expect(screen.getByRole('button', { name: '+ Add question' })).toBeInTheDocument();
+  });
+
+  it('hides Add question once the level has 10 questions', async () => {
+    await renderLevel(10);
+    expect(tiles()).toHaveLength(10);
+    expect(screen.queryByRole('button', { name: '+ Add question' })).not.toBeInTheDocument();
+  });
+
+  it('opens a blank draft for N+1 and creates nothing until Save', async () => {
+    const { user } = await renderLevel(6);
+    await user.click(screen.getByRole('button', { name: '+ Add question' }));
+
+    expect(await screen.findByText('Level 1 · Activity 7')).toBeInTheDocument();
+    expect(screen.getByText(/Nothing is added until you choose Save changes/)).toBeInTheDocument();
+    expect(typeRadio(/Multiple choice/)).toBeChecked();
+    expect(screen.getByPlaceholderText(/Sino ang itinuturing/)).toHaveValue('');
+    expect(upsertQuestion).not.toHaveBeenCalled();
+
+    await user.type(screen.getByPlaceholderText(/Sino ang itinuturing/), 'Bagong tanong?');
+    await user.type(screen.getByPlaceholderText('Choice A'), 'Oo');
+    await user.type(screen.getByPlaceholderText('Choice B'), 'Hindi');
+    await user.click(screen.getByRole('button', { name: 'Mark choice 1 as correct' }));
+    questions.mockResolvedValue(levelOf(7));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(upsertQuestion).toHaveBeenCalledTimes(1));
+    expect(upsertQuestion).toHaveBeenCalledWith(
+      'pk_test',
+      'history',
+      1,
+      7,
+      expect.objectContaining({ question: 'Bagong tanong?', correctAnswer: 'Oo' }),
+    );
+    await waitFor(() => expect(tiles()).toHaveLength(7));
+    expect(await screen.findByText('Level 1 · Activity 7')).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing is added until/)).not.toBeInTheDocument();
+  });
+
+  it('cancelling the new draft leaves the level as it was', async () => {
+    const { user } = await renderLevel(7);
+    await user.click(screen.getByRole('button', { name: '+ Add question' }));
+    expect(await screen.findByText('Level 1 · Activity 8')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByText('Level 1 · Activity 7')).toBeInTheDocument();
+    expect(tiles()).toHaveLength(7);
+    expect(screen.getByRole('button', { name: '+ Add question' })).toBeInTheDocument();
+    expect(upsertQuestion).not.toHaveBeenCalled();
+  });
+
+  it('offers Delete only on the last added question', async () => {
+    const { user } = await renderLevel(8);
+
+    await user.click(tile(8));
+    expect(await screen.findByRole('button', { name: 'Delete question' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Revert to default' })).not.toBeInTheDocument();
+
+    await user.click(tile(7));
+    await screen.findByText('Level 1 · Activity 7');
+    expect(screen.queryByRole('button', { name: 'Delete question' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Revert to default' })).not.toBeInTheDocument();
+
+    await user.click(tile(6));
+    await screen.findByText('Level 1 · Activity 6');
+    expect(screen.queryByRole('button', { name: 'Delete question' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Revert to default' })).toBeInTheDocument();
+  });
+
+  it('deletes the last question after confirming and selects the one before', async () => {
+    const { user } = await renderLevel(8);
+    await user.click(tile(8));
+    await user.click(await screen.findByRole('button', { name: 'Delete question' }));
+
+    const dialog = await screen.findByRole('dialog');
+    questions.mockResolvedValue(levelOf(7));
+    await user.click(within(dialog).getByRole('button', { name: 'Delete question' }));
+
+    await waitFor(() => expect(deleteQuestion).toHaveBeenCalledWith('pk_test', 'history', 1, 8));
+    await waitFor(() => expect(tiles()).toHaveLength(7));
+    expect(await screen.findByText('Level 1 · Activity 7')).toBeInTheDocument();
+  });
+
+  it("shows the server's reason when the delete is refused", async () => {
+    deleteQuestion.mockRejectedValueOnce(new Error('Students have already answered this question.'));
+    const { user } = await renderLevel(7);
+    await user.click(tile(7));
+    await user.click(await screen.findByRole('button', { name: 'Delete question' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete question' }));
+
+    expect(await screen.findByText('Students have already answered this question.')).toBeInTheDocument();
+    expect(tiles()).toHaveLength(7);
   });
 });

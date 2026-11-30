@@ -48,15 +48,47 @@ import {
 /**
  * The quiz authoring screen.
  *
- * The grid is fixed at 5 levels × 6 activities per category (juanwise-be
- * `shared/constants.ts`), and `GET /content/questions` returns every slot in it
- * — an unauthored one comes back with the seeded default and
- * `isOverride: false`. So this screen never has to invent an empty slot or
- * track which ones exist; it renders what the API returns and marks the
- * difference.
+ * Every category has 5 levels, each with 6 default activities (juanwise-be
+ * `shared/constants.ts`), and `GET /packs/:id/questions` returns every one of
+ * them — an unauthored one comes back with the seeded default and
+ * `isOverride: false`. After those come any custom questions the teacher
+ * added (7..N, at most 10), so the number of items a level returns is its quiz
+ * size N. The only slot this screen invents is the blank draft for N+1, which
+ * does not exist until it is saved.
  */
 const LEVELS = [1, 2, 3, 4, 5];
-const ACTIVITIES = [1, 2, 3, 4, 5, 6];
+/** Questions 1-6 always exist and revert to a default; 7-10 are added and deleted. */
+const DEFAULT_ACTIVITIES = 6;
+const MAX_ACTIVITIES = 10;
+
+/** The unsaved draft for a new custom question — same type as the level's question 6. */
+function blankQuestion(
+  category: ApiCategoryKey,
+  level: number,
+  activityNum: number,
+  type: ApiQuestionType,
+): ApiQuestion {
+  return {
+    id: `${category}_${level}_${activityNum}`,
+    category,
+    level,
+    activityNum,
+    type,
+    question: '',
+    hint: null,
+    explanation: null,
+    miniLesson: null,
+    miniLessonImageUrl: null,
+    choices: null,
+    correctAnswer: null,
+    answerPool: null,
+    requiredAnswers: null,
+    acceptedAnswers: null,
+    isOverride: false,
+    updatedBy: null,
+    updatedAt: null,
+  };
+}
 
 const QUESTION_TYPES: { key: ApiQuestionType; label: string; description: string }[] = [
   { key: 'multiple-choice', label: 'Multiple choice', description: 'Students choose one correct answer.' },
@@ -130,6 +162,11 @@ function QuizScreenForPack({ packId }: { packId: string }) {
   const [category, setCategory] = useState<ApiCategoryKey>('history');
   const [level, setLevel] = useState(1);
   const [activityNum, setActivityNum] = useState(1);
+  // True while the blank draft for question N+1 is open; nothing exists yet.
+  const [adding, setAdding] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const pack = useAsync(() => packsApi.get(packId), [packId]);
   const questions = useAsync(
@@ -137,23 +174,83 @@ function QuizScreenForPack({ packId }: { packId: string }) {
     [packId, category, level],
   );
 
-  const selected = useMemo(
-    () => questions.data?.find((q) => q.activityNum === activityNum) ?? null,
-    [questions.data, activityNum],
-  );
+  // The level's quiz size N: 6 defaults plus any custom questions.
+  const count = questions.data?.length || DEFAULT_ACTIVITIES;
+  const activities = Array.from({ length: count }, (_, i) => i + 1);
+
+  // The draft stays "new" until the reload after its save brings it back.
+  const drafting = adding && !questions.data?.some((q) => q.activityNum === activityNum);
+  useEffect(() => {
+    if (adding && !drafting) setAdding(false);
+  }, [adding, drafting]);
+
+  // A level with fewer questions than the one selected (another level, or a
+  // question just deleted) lands on its last question rather than on nothing.
+  useEffect(() => {
+    if (!adding && questions.data && activityNum > questions.data.length) {
+      setActivityNum(Math.max(1, questions.data.length));
+    }
+  }, [adding, questions.data, activityNum]);
+
+  const selected = useMemo(() => {
+    const existing = questions.data?.find((q) => q.activityNum === activityNum);
+    if (existing) return existing;
+    if (!adding) return null;
+    const type =
+      questions.data?.find((q) => q.activityNum === DEFAULT_ACTIVITIES)?.type ?? 'multiple-choice';
+    return blankQuestion(category, level, activityNum, type);
+  }, [questions.data, activityNum, adding, category, level]);
+
+  const selectActivity = (num: number) => {
+    setAdding(false);
+    setDeleteError(null);
+    setActivityNum(num);
+  };
+
+  const startAdding = () => {
+    setDeleteError(null);
+    setAdding(true);
+    setActivityNum(count + 1);
+  };
+
+  const cancelAdding = () => selectActivity(count);
+
+  const deleteLast = async () => {
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await contentApi.deleteQuestion(packId, category, level, activityNum);
+      setConfirmDelete(false);
+      setActivityNum(activityNum - 1);
+      questions.reload();
+    } catch (err) {
+      setConfirmDelete(false);
+      setDeleteError(errorMessage(err, 'The question could not be deleted.'));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  // Only the last custom question can be deleted, so a level never has a gap.
+  const canDelete =
+    !drafting && activityNum > DEFAULT_ACTIVITIES && activityNum === count && selected !== null;
 
   return (
     <>
       <Card
         title="Choose an activity"
-        hint={`Editing "${pack.data?.name ?? '…'}" — every category has 5 levels of 6 activities.`}
+        hint={`Editing "${pack.data?.name ?? '…'}" — every category has 5 levels of 6 activities, and you can add quiz questions up to ${MAX_ACTIVITIES} per level.`}
       >
         <div className="grid" style={{ gap: 14 }}>
           <div className="row">
             <Field label="Category">
               <Select
                 value={category}
-                onChange={(e) => setCategory(e.target.value as ApiCategoryKey)}
+                onChange={(e) => {
+                  setAdding(false);
+                  setDeleteError(null);
+                  setCategory(e.target.value as ApiCategoryKey);
+                }}
                 style={{ width: 220 }}
               >
                 {categoryMeta.map((c) => (
@@ -167,7 +264,11 @@ function QuizScreenForPack({ packId }: { packId: string }) {
             <Field label="Level">
               <Select
                 value={level}
-                onChange={(e) => setLevel(Number(e.target.value))}
+                onChange={(e) => {
+                  setAdding(false);
+                  setDeleteError(null);
+                  setLevel(Number(e.target.value));
+                }}
                 style={{ width: 120 }}
               >
                 {LEVELS.map((l) => (
@@ -184,14 +285,15 @@ function QuizScreenForPack({ packId }: { packId: string }) {
               Activity
             </div>
             <div className="row">
-              {ACTIVITIES.map((num) => {
+              {activities.map((num) => {
                 const question = questions.data?.find((q) => q.activityNum === num);
                 const authored = question?.isOverride ?? false;
-                const active = num === activityNum;
+                const added = num > DEFAULT_ACTIVITIES;
+                const active = !drafting && num === activityNum;
                 return (
                   <button
                     key={num}
-                    onClick={() => setActivityNum(num)}
+                    onClick={() => selectActivity(num)}
                     className="btn btn--secondary"
                     style={{
                       flexDirection: 'column',
@@ -202,15 +304,86 @@ function QuizScreenForPack({ packId }: { packId: string }) {
                       boxShadow: active ? `0 0 0 2px ${categoryColor(category)}22` : undefined,
                     }}
                   >
-                    <span>Activity {num}</span>
+                    <span>
+                      Activity {num} {added && <Badge tone="blue">Added</Badge>}
+                    </span>
                     <span className="table__sub" style={{ fontWeight: 500 }}>
-                      {authored ? '✅ Authored' : '○ Default'}
+                      {added ? '✅ Custom question' : authored ? '✅ Authored' : '○ Default'}
                     </span>
                   </button>
                 );
               })}
+              {drafting ? (
+                <button
+                  key="new"
+                  className="btn btn--secondary"
+                  aria-current="true"
+                  style={{
+                    flexDirection: 'column',
+                    alignItems: 'flex-start',
+                    gap: 2,
+                    minWidth: 118,
+                    borderColor: categoryColor(category),
+                    borderStyle: 'dashed',
+                  }}
+                >
+                  <span>Activity {activityNum}</span>
+                  <span className="table__sub" style={{ fontWeight: 500 }}>
+                    New — not saved
+                  </span>
+                </button>
+              ) : (
+                count < MAX_ACTIVITIES &&
+                !questions.loading &&
+                !questions.error && (
+                  <button
+                    key="add"
+                    onClick={startAdding}
+                    className="btn btn--secondary"
+                    style={{ minWidth: 118, borderStyle: 'dashed' }}
+                  >
+                    + Add question
+                  </button>
+                )
+              )}
             </div>
           </div>
+
+          {drafting && (
+            <Banner tone="info">
+              New question {activityNum} for level {level}. Nothing is added until you choose Save
+              changes.{' '}
+              <Button variant="ghost" small onClick={cancelAdding}>
+                Cancel
+              </Button>
+            </Banner>
+          )}
+
+          {deleteError && <Banner tone="error">{deleteError}</Banner>}
+
+          {canDelete && (
+            <div>
+              <Button variant="danger" small onClick={() => setConfirmDelete(true)}>
+                Delete question
+              </Button>
+            </div>
+          )}
+
+          <ConfirmDialog
+            open={confirmDelete}
+            title={`Delete question ${activityNum}?`}
+            confirmLabel="Delete question"
+            cancelLabel="Keep it"
+            danger
+            busy={deleting}
+            onConfirm={() => void deleteLast()}
+            onCancel={() => setConfirmDelete(false)}
+          >
+            <p>
+              Level {level} goes back to {activityNum - 1} questions for every player of this pack.
+            </p>
+            <p className="dialog__warning">This cannot be undone.</p>
+          </ConfirmDialog>
         </div>
       </Card>
 
@@ -373,14 +546,17 @@ function QuestionEditor({
     <Card
       title={`Level ${level} · Activity ${activityNum}`}
       hint={
-        question.isOverride
+        activityNum > DEFAULT_ACTIVITIES && !question.isOverride
+          ? 'A new custom question. Saving adds it to this level for every player.'
+          : question.isOverride
           ? `Authored content — last saved ${question.updatedAt ? new Date(question.updatedAt).toLocaleString() : 'recently'}`
           : 'Showing the built-in question. Saving replaces it for every player.'
       }
       actions={
         <>
           {question.isOverride ? <Badge tone="green">Authored</Badge> : <Badge>Default</Badge>}
-          {question.isOverride && (
+          {/* Custom questions (7+) have no default; they are deleted from the picker instead. */}
+          {question.isOverride && activityNum <= DEFAULT_ACTIVITIES && (
             <Button variant="secondary" small onClick={revert} busy={busy === 'revert'}>
               Revert to default
             </Button>

@@ -154,7 +154,7 @@ export interface ApiJigsawItem {
 export type JigsawItemInput = Omit<ApiJigsawItem, 'id'> & { id?: string };
 
 /** The three cuts the game can lay out: 2×3, 3×3 and 3×4. */
-export type ApiJigsawPieceCount = 6 | 9 | 12;
+export type ApiJigsawPieceCount = 6 | 9 | 12 | 24;
 
 export interface ApiCategory {
   key: ApiCategoryKey;
