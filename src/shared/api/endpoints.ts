@@ -231,7 +231,9 @@ export const contentApi = {
 
   /**
    * Every slot in the grid, not just admin edits — a slot with no override
-   * comes back with its seeded default and `isOverride: false`.
+   * comes back with its seeded default and `isOverride: false`. Each level is
+   * questions 1..N — the 6 defaults, then any custom questions 7..N (at most
+   * 10) — so a level's item count is its quiz size.
    */
   async questions(
     packId: string,
@@ -276,6 +278,23 @@ export const contentApi = {
     activityNum: number,
   ): Promise<ApiQuestion> {
     return request(
+      `/packs/${encodeURIComponent(packId)}/questions/${category}/${level}/${activityNum}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  /**
+   * Deletes a custom question (7-10). Same route as `revertQuestion`, but for
+   * a custom question it answers 204 with no body: only the last one, N, can
+   * go, and never one a student has answered (409 with the reason).
+   */
+  async deleteQuestion(
+    packId: string,
+    category: ApiCategoryKey,
+    level: number,
+    activityNum: number,
+  ): Promise<void> {
+    await request<null>(
       `/packs/${encodeURIComponent(packId)}/questions/${category}/${level}/${activityNum}`,
       { method: 'DELETE' },
     );
