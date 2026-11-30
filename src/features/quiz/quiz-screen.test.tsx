@@ -56,6 +56,16 @@ const question = (over: Partial<ApiQuestion> = {}): ApiQuestion => ({
   answerPool: null,
   requiredAnswers: null,
   acceptedAnswers: null,
+  en: {
+    question: 'Who founded the Katipunan?',
+    hint: 'Founded in 1892.',
+    explanation: 'Andrés Bonifacio did.',
+    miniLesson: null,
+    choices: ['Andrés Bonifacio', 'José Rizal'],
+    correctAnswer: 'Andrés Bonifacio',
+    answerPool: null,
+    acceptedAnswers: null,
+  },
   isOverride: true,
   updatedBy: null,
   updatedAt: null,
@@ -107,7 +117,7 @@ describe('quiz type cards', () => {
 
   it('switches without asking when the answer section is empty', async () => {
     const { user } = await renderScreen(
-      question({ type: 'multiple-choice', choices: null, correctAnswer: null }),
+      question({ type: 'multiple-choice', choices: null, correctAnswer: null, en: null }),
     );
     await user.click(typeRadio(/Identification/));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -162,6 +172,16 @@ describe('identification answer fields', () => {
     choices: null,
     correctAnswer: 'Andrés Bonifacio',
     acceptedAnswers: ['Andres Bonifacio'],
+    en: {
+      question: 'Who founded the Katipunan?',
+      hint: 'Founded in 1892.',
+      explanation: 'Andrés Bonifacio did.',
+      miniLesson: null,
+      choices: null,
+      correctAnswer: 'Andrés Bonifacio',
+      answerPool: null,
+      acceptedAnswers: ['Andres Bonifacio'],
+    },
   });
 
   it('shows the primary answer, its alternatives and the matching rule', async () => {
@@ -174,15 +194,18 @@ describe('identification answer fields', () => {
   it('adds and removes alternative rows', async () => {
     const { user } = await renderScreen(identification);
     await user.click(screen.getByRole('button', { name: '+ Add accepted answer' }));
-    expect(screen.getAllByPlaceholderText('Andres Bonifacio')).toHaveLength(2);
+    // A new row starts unticked: one input per language.
+    expect(screen.getByLabelText('Accepted answer 2 (English)')).toHaveValue('');
+    expect(screen.getByLabelText('Accepted answer 2 (Tagalog)')).toHaveValue('');
 
     await user.click(screen.getByRole('button', { name: 'Remove accepted answer 1' }));
     await waitFor(() =>
-      expect(screen.getAllByPlaceholderText('Andres Bonifacio')).toHaveLength(1),
+      expect(screen.queryByLabelText(/^Accepted answer 2/)).not.toBeInTheDocument(),
     );
+    expect(screen.queryByDisplayValue('Andres Bonifacio')).not.toBeInTheDocument();
   });
 
-  it('sends only the identification fields, dropping blank rows', async () => {
+  it('sends both languages, dropping blank rows', async () => {
     const { user } = await renderScreen(identification);
     await user.click(screen.getByRole('button', { name: '+ Add accepted answer' }));
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -197,32 +220,65 @@ describe('identification answer fields', () => {
       miniLessonImageUrl: null,
       correctAnswer: 'Andrés Bonifacio',
       acceptedAnswers: ['Andres Bonifacio'],
+      en: {
+        question: 'Who founded the Katipunan?',
+        hint: 'Founded in 1892.',
+        explanation: 'Andrés Bonifacio did.',
+        miniLesson: null,
+        correctAnswer: 'Andrés Bonifacio',
+        acceptedAnswers: ['Andres Bonifacio'],
+      },
     });
   });
 
   it('keeps the draft and does not call the API when validation fails', async () => {
     const { user } = await renderScreen(identification);
-    await user.clear(screen.getByDisplayValue('Andrés Bonifacio'));
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Correct answer: same answer in English and Tagalog' }),
+    );
+    await user.clear(screen.getByLabelText('Correct answer (Tagalog)'));
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
-    expect(await screen.findByText('Write the correct answer.')).toBeInTheDocument();
+    expect(await screen.findByText('Tagalog: Write the correct answer.')).toBeInTheDocument();
     expect(upsertQuestion).not.toHaveBeenCalled();
-    // The alternative the admin typed is still there to fix, not discarded.
+    // The English answer and the alternative are still there to fix.
+    expect(screen.getByLabelText('Correct answer (English)')).toHaveValue('Andrés Bonifacio');
     expect(screen.getByDisplayValue('Andres Bonifacio')).toBeInTheDocument();
   });
 });
 
-describe('mini-lesson field', () => {
-  const lesson = 'Ang Katipunan ay lihim na samahang itinatag noong 1892 sa Tondo.';
-
-  it('shows the stored mini-lesson in an editable field', async () => {
-    await renderScreen(question({ miniLesson: lesson }));
-    expect(screen.getByLabelText(/^Mini-lesson/)).toHaveValue(lesson);
+describe('English and Tagalog columns', () => {
+  it('labels the columns and shows both versions of the question', async () => {
+    await renderScreen();
+    expect(screen.getAllByText('English').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Tagalog').length).toBeGreaterThan(0);
+    expect(screen.getByLabelText('Question (English)')).toHaveValue('Who founded the Katipunan?');
+    expect(screen.getByLabelText('Question (Tagalog)')).toHaveValue('Sino ang nagtatag ng Katipunan?');
   });
 
-  it('sends what the admin typed into the mini-lesson', async () => {
-    const { user } = await renderScreen();
-    await user.type(screen.getByLabelText(/^Mini-lesson/), lesson);
+  it('starts the English fields empty on a question with no English version', async () => {
+    await renderScreen(question({ en: null }));
+    expect(screen.getByLabelText('Question (English)')).toHaveValue('');
+    expect(screen.getByLabelText('Choice A (English)')).toHaveValue('');
+    expect(screen.getByLabelText('Choice A (Tagalog)')).toHaveValue('Andrés Bonifacio');
+  });
+
+  it('blocks a save with no English version, naming the language', async () => {
+    const { user } = await renderScreen(question({ en: null }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('English: Write the question.')).toBeInTheDocument();
+    expect(upsertQuestion).not.toHaveBeenCalled();
+  });
+
+  it('sends `en` with the marked choice in each language', async () => {
+    const { user } = await renderScreen(
+      question({
+        choices: ['Pula', 'Asul'],
+        correctAnswer: 'Pula',
+        en: { ...question().en!, choices: ['Red', 'Blue'], correctAnswer: 'Red' },
+      }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Mark choice 2 as correct' }));
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
     await waitFor(() => expect(upsertQuestion).toHaveBeenCalledTimes(1));
@@ -231,15 +287,118 @@ describe('mini-lesson field', () => {
       'history',
       1,
       1,
-      expect.objectContaining({ miniLesson: lesson }),
+      expect.objectContaining({
+        choices: ['Pula', 'Asul'],
+        correctAnswer: 'Asul',
+        en: expect.objectContaining({ choices: ['Red', 'Blue'], correctAnswer: 'Blue' }),
+      }),
+    );
+  });
+});
+
+describe('same answer in English and Tagalog', () => {
+  const sameBox = (name: string) =>
+    screen.getByRole('checkbox', { name: `${name}: same answer in English and Tagalog` });
+
+  it('is ticked on load for rows that hold the same text in both languages', async () => {
+    await renderScreen(
+      question({
+        choices: ['Andrés Bonifacio', 'Pula'],
+        en: { ...question().en!, choices: ['Andrés Bonifacio', 'Red'] },
+      }),
+    );
+    expect(sameBox('Choice A')).toBeChecked();
+    expect(sameBox('Choice B')).not.toBeChecked();
+    // A ticked row is one input for both languages.
+    expect(screen.getByLabelText('Choice A (English and Tagalog)')).toHaveValue('Andrés Bonifacio');
+    expect(screen.getByLabelText('Choice B (English)')).toHaveValue('Red');
+    expect(screen.getByLabelText('Choice B (Tagalog)')).toHaveValue('Pula');
+  });
+
+  it('writes what is typed in a ticked row to both languages', async () => {
+    const { user } = await renderScreen(
+      question({ choices: ['Pula', 'Asul'], en: { ...question().en!, choices: ['Red', 'Blue'], correctAnswer: 'Red' }, correctAnswer: 'Pula' }),
+    );
+    await user.click(screen.getByRole('button', { name: '+ Add choice' }));
+    expect(sameBox('Choice C')).not.toBeChecked();
+    await user.click(sameBox('Choice C'));
+    await user.type(screen.getByLabelText('Choice C (English and Tagalog)'), 'Rizal');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(upsertQuestion).toHaveBeenCalledTimes(1));
+    expect(upsertQuestion).toHaveBeenCalledWith(
+      'pk_test',
+      'history',
+      1,
+      1,
+      expect.objectContaining({
+        choices: ['Pula', 'Asul', 'Rizal'],
+        en: expect.objectContaining({ choices: ['Red', 'Blue', 'Rizal'] }),
+      }),
+    );
+  });
+
+  it('unticking keeps the shared text in both fields', async () => {
+    const { user } = await renderScreen();
+    await user.click(sameBox('Choice A'));
+    expect(screen.getByLabelText('Choice A (English)')).toHaveValue('Andrés Bonifacio');
+    expect(screen.getByLabelText('Choice A (Tagalog)')).toHaveValue('Andrés Bonifacio');
+  });
+
+  it('is offered under each enumeration pool answer', async () => {
+    const { user } = await renderScreen(
+      question({ type: 'enumeration', choices: null, correctAnswer: null, en: null }),
+    );
+    expect(sameBox('Pool answer 1')).not.toBeChecked();
+    await user.click(sameBox('Pool answer 1'));
+    await user.type(screen.getByLabelText('Pool answer 1 (English and Tagalog)'), 'Luzon');
+    await user.click(sameBox('Pool answer 1'));
+    expect(screen.getByLabelText('Pool answer 1 (English)')).toHaveValue('Luzon');
+    expect(screen.getByLabelText('Pool answer 1 (Tagalog)')).toHaveValue('Luzon');
+  });
+
+  it('is not offered on the question, hint, explanation or mini-lesson', async () => {
+    await renderScreen();
+    const boxes = screen.getAllByRole('checkbox').map((box) => box.getAttribute('aria-label'));
+    expect(boxes).toEqual([
+      'Choice A: same answer in English and Tagalog',
+      'Choice B: same answer in English and Tagalog',
+    ]);
+  });
+});
+
+describe('mini-lesson field', () => {
+  const lesson = 'Ang Katipunan ay lihim na samahang itinatag noong 1892 sa Tondo.';
+
+  it('shows the stored mini-lesson in an editable field', async () => {
+    await renderScreen(question({ miniLesson: lesson }));
+    expect(screen.getByLabelText('Mini-lesson (Tagalog)')).toHaveValue(lesson);
+  });
+
+  it('sends what the admin typed into the mini-lesson', async () => {
+    const { user } = await renderScreen();
+    await user.type(screen.getByLabelText('Mini-lesson (Tagalog)'), lesson);
+    await user.type(screen.getByLabelText('Mini-lesson (English)'), 'The Katipunan.');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(upsertQuestion).toHaveBeenCalledTimes(1));
+    expect(upsertQuestion).toHaveBeenCalledWith(
+      'pk_test',
+      'history',
+      1,
+      1,
+      expect.objectContaining({
+        miniLesson: lesson,
+        en: expect.objectContaining({ miniLesson: 'The Katipunan.' }),
+      }),
     );
   });
 
   it('survives a question type change', async () => {
     const { user } = await renderScreen(
-      question({ miniLesson: lesson, choices: null, correctAnswer: null }),
+      question({ miniLesson: lesson, choices: null, correctAnswer: null, en: null }),
     );
     await user.click(typeRadio(/Identification/));
-    expect(screen.getByLabelText(/^Mini-lesson/)).toHaveValue(lesson);
+    expect(screen.getByLabelText('Mini-lesson (Tagalog)')).toHaveValue(lesson);
   });
 });

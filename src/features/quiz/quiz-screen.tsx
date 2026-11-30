@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import {
   contentApi,
@@ -24,14 +24,24 @@ import {
 import { useAsync } from '@/shared/lib/use-async';
 import { categoryColor, categoryMeta } from '@/shared/theme/colors';
 import {
+  LANGS,
+  LANG_LABELS,
   MAX_ACCEPTED_ANSWERS,
   MAX_CHOICES,
   MIN_CHOICES,
+  MIN_ENUMERATION_POOL,
+  addListRow,
   hasAnswerContent,
+  removeListRow,
+  setCorrectAnswer,
+  setListItem,
+  setSameCorrectAnswer,
+  setSameListItem,
   switchQuestionType,
   toQuestionRequest,
   toQuizDraft,
   validateQuizDraft,
+  type Lang,
   type QuizDraft,
 } from './quiz-draft';
 
@@ -61,13 +71,18 @@ const TYPE_LABELS: Record<ApiQuestionType, string> = {
 };
 
 const ANSWER_HINTS: Record<ApiQuestionType, string> = {
-  'multiple-choice': 'Click a circle to mark the correct answer. Two to eight choices.',
+  'multiple-choice':
+    'Click a circle to mark the correct answer — it is marked in both languages. Two to eight choices.',
   enumeration: 'The game shows a subset of the pool and asks for the required number of answers.',
   identification: 'Capitalization and extra spaces are ignored.',
 };
 
-const replaceAt = (values: string[], index: number, value: string) =>
-  values.map((current, i) => (i === index ? value : current));
+/** The free-text fields each language has, as opposed to its answer lists. */
+type LangTextKey = 'question' | 'hint' | 'explanation' | 'miniLesson';
+
+/** Rows with text in either language — a row filled only in English is still content. */
+const filledRows = (en: string[], tl: string[]) =>
+  tl.filter((value, i) => value.trim() || en[i]?.trim()).length;
 
 /**
  * Names the answer content a type change would discard, so the warning says
@@ -75,21 +90,22 @@ const replaceAt = (values: string[], index: number, value: string) =>
  */
 function answerContentSummary(draft: QuizDraft): string {
   if (draft.type === 'multiple-choice') {
-    const choices = draft.choices.filter((c) => c.trim()).length;
-    const marked = draft.correctAnswer.trim() ? ' and the answer you marked correct' : '';
+    const choices = filledRows(draft.en.choices, draft.tl.choices);
+    const marked = draft.correctChoice !== null ? ' and the answer you marked correct' : '';
     return `${choices} ${choices === 1 ? 'choice' : 'choices'}${marked}`;
   }
 
   if (draft.type === 'identification') {
-    const alternatives = draft.acceptedAnswers.filter((a) => a.trim()).length;
-    const primary = draft.correctAnswer.trim() ? 'the correct answer' : '';
+    const alternatives = filledRows(draft.en.acceptedAnswers, draft.tl.acceptedAnswers);
+    const primary =
+      draft.en.correctAnswer.trim() || draft.tl.correctAnswer.trim() ? 'the correct answer' : '';
     const extra = alternatives
       ? `${alternatives} other accepted ${alternatives === 1 ? 'answer' : 'answers'}`
       : '';
     return [primary, extra].filter(Boolean).join(' and ');
   }
 
-  const pool = draft.answerPool.filter((a) => a.trim()).length;
+  const pool = filledRows(draft.en.answerPool, draft.tl.answerPool);
   return `an answer pool of ${pool} ${pool === 1 ? 'entry' : 'entries'}`;
 }
 
@@ -292,22 +308,28 @@ function QuestionEditor({
     setPendingType(null);
   };
 
-  const setChoice = (index: number, value: string) => {
-    const choices = [...draft.choices];
-    const previous = choices[index];
-    choices[index] = value;
-    // Keep the correct answer pinned to the choice it was marked on, even while
-    // that choice is still being typed.
-    const correctAnswer = draft.correctAnswer === previous ? value : draft.correctAnswer;
-    patch({ choices, correctAnswer });
+  /**
+   * Every row edit goes through the pure helpers in quiz-draft, which keep row
+   * i the same answer in both languages and honour the "same answer" box.
+   */
+  const update = (next: (current: QuizDraft) => QuizDraft) => {
+    setDraft(next);
+    setSaved(false);
+    setError(null);
   };
 
-  const removeChoice = (index: number) => {
-    const removed = draft.choices[index];
-    patch({
-      choices: draft.choices.filter((_, i) => i !== index),
-      correctAnswer: draft.correctAnswer === removed ? '' : draft.correctAnswer,
-    });
+  const setText = (lang: Lang, field: LangTextKey, value: string) =>
+    update((d) => ({ ...d, [lang]: { ...d[lang], [field]: value } }));
+
+  const setChoice = (index: number, lang: Lang, value: string) =>
+    update((d) => setListItem(d, 'choices', index, lang, value));
+
+  const removeChoice = (index: number) => update((d) => removeListRow(d, 'choices', index));
+
+  /** Marks row i correct in both languages — it is the same choice in each. */
+  const markCorrect = (index: number) => {
+    const filled = draft.en.choices[index]?.trim() || draft.tl.choices[index]?.trim();
+    if (filled) update((d) => ({ ...d, correctChoice: index }));
   };
 
   const save = async () => {
@@ -418,11 +440,17 @@ function QuestionEditor({
 
         <section className="quiz-section">
           <h3 className="quiz-section__legend">2. Write the question</h3>
-          <Textarea
-            value={draft.question}
-            onChange={(e) => patch({ question: e.target.value })}
-            placeholder="Sino ang itinuturing na pambansang bayani ng Pilipinas?"
-            style={{ minHeight: 76 }}
+          <LangTextFields
+            name="Question"
+            // The section heading already says what this is.
+            showName={false}
+            multiline
+            values={{ en: draft.en.question, tl: draft.tl.question }}
+            onChange={(lang, value) => setText(lang, 'question', value)}
+            placeholders={{
+              en: 'Who is considered the national hero of the Philippines?',
+              tl: 'Sino ang itinuturing na pambansang bayani ng Pilipinas?',
+            }}
           />
         </section>
 
@@ -431,39 +459,48 @@ function QuestionEditor({
           <p className="quiz-section__hint">{ANSWER_HINTS[draft.type]}</p>
 
           {draft.type === 'multiple-choice' && (
-            <div className="grid" style={{ gap: 8 }}>
-              {draft.choices.map((choice, index) => {
-                const isCorrect = choice.trim() !== '' && choice === draft.correctAnswer;
+            <div className="grid" style={{ gap: 10 }}>
+              <LangHeader marker />
+              {draft.tl.choices.map((_, index) => {
+                const isCorrect = draft.correctChoice === index;
+                const letter = String.fromCharCode(65 + index);
                 return (
-                  <div className={`choice ${isCorrect ? 'choice--correct' : ''}`} key={index}>
-                    <button
-                      type="button"
-                      className="choice__marker"
-                      title="Mark as the correct answer"
-                      aria-label={`Mark choice ${index + 1} as correct`}
-                      onClick={() => choice.trim() && patch({ correctAnswer: choice })}
-                    >
-                      {isCorrect ? '✓' : String.fromCharCode(65 + index)}
-                    </button>
-                    <Input
-                      value={choice}
-                      onChange={(e) => setChoice(index, e.target.value)}
-                      placeholder={`Choice ${String.fromCharCode(65 + index)}`}
-                    />
-                    <Button
-                      variant="ghost"
-                      small
-                      onClick={() => removeChoice(index)}
-                      disabled={draft.choices.length <= MIN_CHOICES}
-                      title={
-                        draft.choices.length <= MIN_CHOICES
-                          ? `A question needs at least ${MIN_CHOICES} choices`
-                          : 'Remove this choice'
-                      }
-                    >
-                      ✕
-                    </Button>
-                  </div>
+                  <AnswerRow
+                    key={index}
+                    name={`Choice ${letter}`}
+                    className={isCorrect ? 'choice--correct' : ''}
+                    values={{ en: draft.en.choices[index], tl: draft.tl.choices[index] }}
+                    same={draft.same.choices[index]}
+                    onChange={(lang, value) => setChoice(index, lang, value)}
+                    onSameChange={(same) => update((d) => setSameListItem(d, 'choices', index, same))}
+                    placeholders={{ en: `Choice ${letter}`, tl: `Pagpipilian ${letter}` }}
+                    marker={
+                      <button
+                        type="button"
+                        className="choice__marker"
+                        title="Mark as the correct answer"
+                        aria-label={`Mark choice ${index + 1} as correct`}
+                        onClick={() => markCorrect(index)}
+                      >
+                        {isCorrect ? '✓' : letter}
+                      </button>
+                    }
+                    remove={
+                      <Button
+                        variant="ghost"
+                        small
+                        onClick={() => removeChoice(index)}
+                        disabled={draft.tl.choices.length <= MIN_CHOICES}
+                        title={
+                          draft.tl.choices.length <= MIN_CHOICES
+                            ? `A question needs at least ${MIN_CHOICES} choices`
+                            : 'Remove this choice'
+                        }
+                      >
+                        ✕
+                      </Button>
+                    }
+                  />
                 );
               })}
 
@@ -471,8 +508,8 @@ function QuestionEditor({
                 <Button
                   variant="secondary"
                   small
-                  onClick={() => patch({ choices: [...draft.choices, ''] })}
-                  disabled={draft.choices.length >= MAX_CHOICES}
+                  onClick={() => update((d) => addListRow(d, 'choices'))}
+                  disabled={draft.tl.choices.length >= MAX_CHOICES}
                 >
                   + Add choice
                 </Button>
@@ -482,48 +519,63 @@ function QuestionEditor({
 
           {draft.type === 'identification' && (
             <div className="grid" style={{ gap: 14 }}>
-              <Field label="Correct answer">
-                <Input
-                  value={draft.correctAnswer}
-                  onChange={(e) => patch({ correctAnswer: e.target.value })}
-                  placeholder="Andrés Bonifacio"
-                />
-              </Field>
+              <div className="field">
+                <span className="field__label">Correct answer</span>
+                <div className="grid" style={{ gap: 10 }}>
+                  <LangHeader />
+                  <AnswerRow
+                    name="Correct answer"
+                    values={{ en: draft.en.correctAnswer, tl: draft.tl.correctAnswer }}
+                    same={draft.same.correctAnswer}
+                    onChange={(lang, value) => update((d) => setCorrectAnswer(d, lang, value))}
+                    onSameChange={(same) => update((d) => setSameCorrectAnswer(d, same))}
+                    placeholders={{ en: 'Andrés Bonifacio', tl: 'Andrés Bonifacio' }}
+                  />
+                </div>
+              </div>
 
-              <Field
-                label="Other accepted answers"
-                hint="Optional. Add a row for each spelling that should also pass."
-              >
-                <div className="grid" style={{ gap: 8 }}>
-                  {draft.acceptedAnswers.map((answer, index) => (
-                    <div className="choice" key={index}>
-                      <Input
-                        value={answer}
-                        onChange={(e) => patch({ acceptedAnswers: replaceAt(draft.acceptedAnswers, index, e.target.value) })}
-                        placeholder="Andres Bonifacio"
-                      />
-                      <Button
-                        variant="ghost"
-                        small
-                        onClick={() =>
-                          patch({ acceptedAnswers: draft.acceptedAnswers.filter((_, i) => i !== index) })
-                        }
-                        title="Remove this accepted answer"
-                        aria-label={`Remove accepted answer ${index + 1}`}
-                      >
-                        ✕
-                      </Button>
-                    </div>
+              <div className="field">
+                <span className="field__label">Other accepted answers</span>
+                <div className="grid" style={{ gap: 10 }}>
+                  {draft.tl.acceptedAnswers.length > 0 && <LangHeader />}
+                  {draft.tl.acceptedAnswers.map((_, index) => (
+                    <AnswerRow
+                      key={index}
+                      name={`Accepted answer ${index + 1}`}
+                      values={{
+                        en: draft.en.acceptedAnswers[index],
+                        tl: draft.tl.acceptedAnswers[index],
+                      }}
+                      same={draft.same.acceptedAnswers[index]}
+                      onChange={(lang, value) =>
+                        update((d) => setListItem(d, 'acceptedAnswers', index, lang, value))
+                      }
+                      onSameChange={(same) =>
+                        update((d) => setSameListItem(d, 'acceptedAnswers', index, same))
+                      }
+                      placeholders={{ en: 'Andres Bonifacio', tl: 'Andres Bonifacio' }}
+                      remove={
+                        <Button
+                          variant="ghost"
+                          small
+                          onClick={() => update((d) => removeListRow(d, 'acceptedAnswers', index))}
+                          title="Remove this accepted answer"
+                          aria-label={`Remove accepted answer ${index + 1}`}
+                        >
+                          ✕
+                        </Button>
+                      }
+                    />
                   ))}
 
                   <div>
                     <Button
                       variant="secondary"
                       small
-                      onClick={() => patch({ acceptedAnswers: [...draft.acceptedAnswers, ''] })}
-                      disabled={draft.acceptedAnswers.length >= MAX_ACCEPTED_ANSWERS}
+                      onClick={() => update((d) => addListRow(d, 'acceptedAnswers'))}
+                      disabled={draft.tl.acceptedAnswers.length >= MAX_ACCEPTED_ANSWERS}
                       title={
-                        draft.acceptedAnswers.length >= MAX_ACCEPTED_ANSWERS
+                        draft.tl.acceptedAnswers.length >= MAX_ACCEPTED_ANSWERS
                           ? `At most ${MAX_ACCEPTED_ANSWERS} other accepted answers`
                           : undefined
                       }
@@ -532,24 +584,71 @@ function QuestionEditor({
                     </Button>
                   </div>
                 </div>
-              </Field>
+                <span className="field__hint">
+                  Optional. Add a row for each spelling that should also pass.
+                </span>
+              </div>
             </div>
           )}
 
           {draft.type === 'enumeration' && (
             <div className="grid" style={{ gap: 14 }}>
-              <Field
-                label="Answer pool"
-                hint="One answer per line. At least 10 — the game shows a subset of these."
-              >
-                <Textarea
-                  value={draft.answerPool.join('\n')}
-                  onChange={(e) => patch({ answerPool: e.target.value.split('\n') })}
-                  placeholder={'Luzon\nVisayas\nMindanao\n…'}
-                  style={{ minHeight: 160 }}
-                />
-              </Field>
-              <Field label="Required answers" hint="How many the student must get for a pass.">
+              {/*
+                One row per answer rather than one line per answer in a text
+                box: each answer needs its own "same in both languages" box, and
+                row i has to be the same answer in English and Tagalog.
+              */}
+              <div className="field">
+                <span className="field__label">Answer pool</span>
+                <div className="grid" style={{ gap: 10 }}>
+                  <LangHeader />
+                  {draft.tl.answerPool.map((_, index) => (
+                    <AnswerRow
+                      key={index}
+                      name={`Pool answer ${index + 1}`}
+                      values={{ en: draft.en.answerPool[index], tl: draft.tl.answerPool[index] }}
+                      same={draft.same.answerPool[index]}
+                      onChange={(lang, value) =>
+                        update((d) => setListItem(d, 'answerPool', index, lang, value))
+                      }
+                      onSameChange={(same) =>
+                        update((d) => setSameListItem(d, 'answerPool', index, same))
+                      }
+                      placeholders={{ en: 'Luzon', tl: 'Luzon' }}
+                      remove={
+                        <Button
+                          variant="ghost"
+                          small
+                          onClick={() => update((d) => removeListRow(d, 'answerPool', index))}
+                          disabled={draft.tl.answerPool.length <= MIN_ENUMERATION_POOL}
+                          title={
+                            draft.tl.answerPool.length <= MIN_ENUMERATION_POOL
+                              ? `The pool needs at least ${MIN_ENUMERATION_POOL} answers`
+                              : 'Remove this answer'
+                          }
+                          aria-label={`Remove pool answer ${index + 1}`}
+                        >
+                          ✕
+                        </Button>
+                      }
+                    />
+                  ))}
+                  <div>
+                    <Button
+                      variant="secondary"
+                      small
+                      onClick={() => update((d) => addListRow(d, 'answerPool'))}
+                    >
+                      + Add answer
+                    </Button>
+                  </div>
+                </div>
+                <span className="field__hint">
+                  At least {MIN_ENUMERATION_POOL} in each language — the game shows a subset of
+                  these.
+                </span>
+              </div>
+              <Field label="Required answers" hint="How many the student must get for a pass. The same in both languages.">
                 <Input
                   type="number"
                   min={1}
@@ -562,40 +661,41 @@ function QuestionEditor({
           )}
         </section>
 
-        <div className="grid grid--2">
-          <Field label="Hint" hint="Shown when the player asks for help. Optional.">
-            <Input
-              value={draft.hint}
-              onChange={(e) => patch({ hint: e.target.value })}
-              placeholder="Isinilang siya sa Calamba, Laguna."
-            />
-          </Field>
+        <LangTextFields
+          name="Hint"
+          hint="Shown when the player asks for help. Optional."
+          values={{ en: draft.en.hint, tl: draft.tl.hint }}
+          onChange={(lang, value) => setText(lang, 'hint', value)}
+          placeholders={{ en: 'He was born in Calamba, Laguna.', tl: 'Isinilang siya sa Calamba, Laguna.' }}
+        />
 
-          <Field label="Explanation" hint="Shown after answering. Optional.">
-            <Input
-              value={draft.explanation}
-              onChange={(e) => patch({ explanation: e.target.value })}
-              placeholder="Si Dr. Jose Rizal ang pambansang bayani ng Pilipinas."
-            />
-          </Field>
-        </div>
+        <LangTextFields
+          name="Explanation"
+          hint="Shown after answering. Optional."
+          values={{ en: draft.en.explanation, tl: draft.tl.explanation }}
+          onChange={(lang, value) => setText(lang, 'explanation', value)}
+          placeholders={{
+            en: 'Dr. Jose Rizal is the national hero of the Philippines.',
+            tl: 'Si Dr. Jose Rizal ang pambansang bayani ng Pilipinas.',
+          }}
+        />
 
         {/*
-          Full width rather than a third column beside Hint and Explanation:
-          those are one-liners, this is a paragraph the student reads after the
-          activity, so a cramped input would hide most of what was written.
+          A paragraph the student reads after the activity, so each language
+          gets a tall box — a one-line input would hide most of what was written.
         */}
-        <Field
-          label="Mini-lesson"
-          hint="The longer write-up on the mini-lessons screen. Falls back to the explanation when empty. Optional."
-        >
-          <Textarea
-            rows={6}
-            value={draft.miniLesson}
-            onChange={(e) => patch({ miniLesson: e.target.value })}
-            placeholder="Ang Katipunan ay lihim na samahang itinatag ni Andres Bonifacio noong Hulyo 7, 1892 sa Tondo, Maynila..."
-          />
-        </Field>
+        <LangTextFields
+          name="Mini-lesson"
+          multiline
+          rows={6}
+          hint="The longer write-up on the mini-lessons screen. Falls back to the explanation when empty. Optional, but write it in both languages or neither."
+          values={{ en: draft.en.miniLesson, tl: draft.tl.miniLesson }}
+          onChange={(lang, value) => setText(lang, 'miniLesson', value)}
+          placeholders={{
+            en: 'The Katipunan was a secret society founded by Andres Bonifacio on July 7, 1892 in Tondo, Manila...',
+            tl: 'Ang Katipunan ay lihim na samahang itinatag ni Andres Bonifacio noong Hulyo 7, 1892 sa Tondo, Maynila...',
+          }}
+        />
 
         {/*
           Not wrapped in <Field>, which renders a <label>: a click anywhere
@@ -669,5 +769,150 @@ function QuestionEditor({
         </div>
       </div>
     </Card>
+  );
+}
+
+/* ------------------------------------------------------ bilingual fields */
+
+/**
+ * The "English" / "Tagalog" column labels above a list of answer rows. Uses
+ * the same grid as `AnswerRow`, so each label sits over its column.
+ */
+function LangHeader({ marker = false }: { marker?: boolean }) {
+  return (
+    <div className={`lang-row ${marker ? 'lang-row--marker' : ''}`} aria-hidden="true">
+      {marker && <span />}
+      {LANGS.map((lang) => (
+        <span key={lang} className="lang-row__heading">
+          {LANG_LABELS[lang]}
+        </span>
+      ))}
+      <span />
+    </div>
+  );
+}
+
+/**
+ * One answer in both languages, with the "same answer" box under it.
+ *
+ * Ticked, the row shows a single full-width input whose text is both
+ * languages' answer — names, dates and numbers rarely translate, and typing
+ * them twice invites a typo that makes the two versions disagree. The writing
+ * to both languages happens in quiz-draft; this only decides what to show.
+ */
+function AnswerRow({
+  name,
+  values,
+  same,
+  onChange,
+  onSameChange,
+  placeholders,
+  marker,
+  remove,
+  className = '',
+}: {
+  /** Names the inputs for screen readers, e.g. "Choice A (English)". */
+  name: string;
+  values: Record<Lang, string>;
+  same: boolean;
+  onChange: (lang: Lang, value: string) => void;
+  onSameChange: (same: boolean) => void;
+  placeholders: Record<Lang, string>;
+  marker?: ReactNode;
+  remove?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`lang-row ${marker ? 'lang-row--marker' : ''} ${className}`}>
+      {marker}
+      {same ? (
+        <Input
+          className="lang-row__shared"
+          aria-label={`${name} (English and Tagalog)`}
+          // Both languages hold this text while the box is ticked.
+          value={values.en}
+          onChange={(e) => onChange('en', e.target.value)}
+          placeholder={placeholders.en}
+        />
+      ) : (
+        LANGS.map((lang) => (
+          <Input
+            key={lang}
+            aria-label={`${name} (${LANG_LABELS[lang]})`}
+            value={values[lang]}
+            onChange={(e) => onChange(lang, e.target.value)}
+            placeholder={placeholders[lang]}
+          />
+        ))
+      )}
+      {remove ?? <span />}
+      <label className="check check--compact lang-row__same">
+        <input
+          type="checkbox"
+          checked={same}
+          onChange={(e) => onSameChange(e.target.checked)}
+          aria-label={`${name}: same answer in English and Tagalog`}
+        />
+        <span>Same answer in English and Tagalog</span>
+      </label>
+    </div>
+  );
+}
+
+/**
+ * A free-text field written once per language, English beside Tagalog. No
+ * "same" box here: question text and explanations are prose, which is always
+ * translated.
+ */
+function LangTextFields({
+  name,
+  hint,
+  values,
+  onChange,
+  placeholders,
+  multiline = false,
+  rows,
+  showName = true,
+}: {
+  name: string;
+  showName?: boolean;
+  hint?: string;
+  values: Record<Lang, string>;
+  onChange: (lang: Lang, value: string) => void;
+  placeholders: Record<Lang, string>;
+  multiline?: boolean;
+  rows?: number;
+}) {
+  return (
+    <div className="field" role="group" aria-label={name}>
+      {showName && <span className="field__label">{name}</span>}
+      <div className="lang-pair">
+        {LANGS.map((lang) => {
+          const common = {
+            'aria-label': `${name} (${LANG_LABELS[lang]})`,
+            value: values[lang],
+            placeholder: placeholders[lang],
+          };
+          return (
+            <div key={lang} className="lang-pair__col">
+              <span className="lang-row__heading" aria-hidden="true">
+                {LANG_LABELS[lang]}
+              </span>
+              {multiline ? (
+                <Textarea
+                  {...common}
+                  rows={rows}
+                  style={rows ? undefined : { minHeight: 76 }}
+                  onChange={(e) => onChange(lang, e.target.value)}
+                />
+              ) : (
+                <Input {...common} onChange={(e) => onChange(lang, e.target.value)} />
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {hint && <span className="field__hint">{hint}</span>}
+    </div>
   );
 }

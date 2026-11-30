@@ -227,12 +227,49 @@ export interface ApiQuestion {
    * existed, which reads as "no alternatives".
    */
   acceptedAnswers: string[] | null;
+  /**
+   * The English version. The top-level text and answers above are the Tagalog
+   * version — they predate English and stored content was not migrated — so
+   * this is null on any document written before English versions existed.
+   */
+  en: ApiQuestionEn | null;
   /** `false` when this is the seeded default rather than an admin edit. */
   isOverride: boolean;
   updatedBy: string | null;
   updatedAt: string | null;
 }
 
+/**
+ * The English text and answers of a question. `type`, `requiredAnswers` and the
+ * pictures are shared between languages, so they are not repeated here.
+ */
+export interface ApiQuestionEn {
+  question: string;
+  hint: string | null;
+  explanation: string | null;
+  miniLesson: string | null;
+  /** multiple-choice only */
+  choices: string[] | null;
+  /** multiple-choice and identification */
+  correctAnswer: string | null;
+  /** enumeration only */
+  answerPool: string[] | null;
+  /** identification only */
+  acceptedAnswers: string[] | null;
+}
+
+/** The text every language's version of a question carries, whatever its type. */
+interface UpsertQuestionEnCommon {
+  question: string;
+  hint?: string | null;
+  explanation?: string | null;
+  miniLesson?: string | null;
+}
+
+/*
+ * `en` is required on every save — the backend rejects a question without an
+ * English version — and holds the same per-type rules as the Tagalog fields.
+ */
 export type UpsertQuestionRequest =
   | {
       type: 'multiple-choice';
@@ -243,6 +280,7 @@ export type UpsertQuestionRequest =
       miniLessonImageUrl?: string | null;
       choices: string[];
       correctAnswer: string;
+      en: UpsertQuestionEnCommon & { choices: string[]; correctAnswer: string };
     }
   | {
       type: 'enumeration';
@@ -254,6 +292,8 @@ export type UpsertQuestionRequest =
       /** At least 10 entries — enforced server-side. */
       answerPool: string[];
       requiredAnswers: number;
+      /** `requiredAnswers` is shared, so this pool must be at least that big too. */
+      en: UpsertQuestionEnCommon & { answerPool: string[] };
     }
   | {
       type: 'identification';
@@ -270,6 +310,7 @@ export type UpsertQuestionRequest =
        * `correctAnswer` after trim/collapse/lowercase — enforced server-side.
        */
       acceptedAnswers?: string[];
+      en: UpsertQuestionEnCommon & { correctAnswer: string; acceptedAnswers?: string[] };
     };
 
 export interface ApiContentSettings {
