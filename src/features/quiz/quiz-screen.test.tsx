@@ -458,12 +458,16 @@ describe('custom quiz questions', () => {
     expect(await screen.findByText('Level 1 · Activity 7')).toBeInTheDocument();
     expect(screen.getByText(/Nothing is added until you choose Save changes/)).toBeInTheDocument();
     expect(typeRadio(/Multiple choice/)).toBeChecked();
-    expect(screen.getByPlaceholderText(/Sino ang itinuturing/)).toHaveValue('');
+    expect(screen.getByLabelText('Question (Tagalog)')).toHaveValue('');
+    expect(screen.getByLabelText('Question (English)')).toHaveValue('');
     expect(upsertQuestion).not.toHaveBeenCalled();
 
-    await user.type(screen.getByPlaceholderText(/Sino ang itinuturing/), 'Bagong tanong?');
-    await user.type(screen.getByPlaceholderText('Choice A'), 'Oo');
-    await user.type(screen.getByPlaceholderText('Choice B'), 'Hindi');
+    await user.type(screen.getByLabelText('Question (Tagalog)'), 'Bagong tanong?');
+    await user.type(screen.getByLabelText('Question (English)'), 'New question?');
+    await user.type(screen.getByLabelText('Choice A (Tagalog)'), 'Oo');
+    await user.type(screen.getByLabelText('Choice A (English)'), 'Yes');
+    await user.type(screen.getByLabelText('Choice B (Tagalog)'), 'Hindi');
+    await user.type(screen.getByLabelText('Choice B (English)'), 'No');
     await user.click(screen.getByRole('button', { name: 'Mark choice 1 as correct' }));
     questions.mockResolvedValue(levelOf(7));
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -474,7 +478,11 @@ describe('custom quiz questions', () => {
       'history',
       1,
       7,
-      expect.objectContaining({ question: 'Bagong tanong?', correctAnswer: 'Oo' }),
+      expect.objectContaining({
+        question: 'Bagong tanong?',
+        correctAnswer: 'Oo',
+        en: expect.objectContaining({ question: 'New question?', correctAnswer: 'Yes' }),
+      }),
     );
     await waitFor(() => expect(tiles()).toHaveLength(7));
     expect(await screen.findByText('Level 1 · Activity 7')).toBeInTheDocument();

@@ -84,6 +84,8 @@ function blankQuestion(
     answerPool: null,
     requiredAnswers: null,
     acceptedAnswers: null,
+    // No English version yet: the editor starts its English fields empty.
+    en: null,
     isOverride: false,
     updatedBy: null,
     updatedAt: null,
