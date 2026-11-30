@@ -45,7 +45,7 @@ import JigsawPreview, { defaultPieceCount, PIECE_COUNTS } from './jigsaw-preview
  * and below that to the image the game ships with. Assign the activities that
  * matter and leave the rest.
  *
- * Each activity also carries its own cut — 6, 9 or 12 pieces. That is a
+ * Each activity also carries its own cut — 6, 9, 12 or 24 pieces. That is a
  * property of the activity rather than of the picture, so one picture reused
  * across three activities can be easy in one and hard in another, and an
  * activity with no picture of its own still has a cut. Left alone it plays the
