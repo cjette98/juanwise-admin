@@ -18,6 +18,7 @@ import { generateEdgeMap, getPieceEdges, piecePathD } from './jigsaw-shapes';
 function getGrid(pieceCount: number) {
   if (pieceCount === 6) return { rows: 2, cols: 3 };
   if (pieceCount === 9) return { rows: 3, cols: 3 };
+  if (pieceCount === 24) return { rows: 4, cols: 6 };
   return { rows: 3, cols: 4 };
 }
 
@@ -25,6 +26,7 @@ export const PIECE_COUNTS: { count: ApiJigsawPieceCount; label: string }[] = [
   { count: 6, label: '6 pieces · Easy' },
   { count: 9, label: '9 pieces · Medium' },
   { count: 12, label: '12 pieces · Hard' },
+  { count: 24, label: '24 pieces · Expert' },
 ];
 
 /**
